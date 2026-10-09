@@ -135,6 +135,17 @@ describe('GuildPlayer', () => {
     expect(onDestroy).toHaveBeenCalledTimes(1);
   });
 
+  it('clearQueue empties the upcoming tracks but keeps the current one', () => {
+    player.play(track('a'), textChannel as unknown as GuildTextBasedChannel);
+    player.play(track('b'), textChannel as unknown as GuildTextBasedChannel);
+    player.play(track('c'), textChannel as unknown as GuildTextBasedChannel);
+
+    expect(player.clearQueue()).toBe(2);
+    expect(player.snapshot().current?.title).toBe('a');
+    expect(player.snapshot().upcoming).toEqual([]);
+    expect(audioPlayer.stop).not.toHaveBeenCalled();
+  });
+
   it('plays the next queued track when the current one ends', () => {
     player.play(track('a'), textChannel as unknown as GuildTextBasedChannel);
     player.play(track('b'), textChannel as unknown as GuildTextBasedChannel);
@@ -234,6 +245,23 @@ describe('GuildPlayer', () => {
       await flush();
 
       expect(resolve.mock.calls.map(([url]) => url.slice(-1))).toEqual(['b']);
+    });
+
+    it('stops fetching when the queue is cleared mid-fetch', async () => {
+      let finishFetch!: (track: Track) => void;
+      resolve.mockReturnValueOnce(
+        new Promise<Track>((done) => (finishFetch = done)),
+      );
+      player.playMany([flatTrack('a'), flatTrack('b'), flatTrack('c')], text());
+      await flush();
+      expect(resolve).toHaveBeenCalledTimes(1); // "b" is being fetched
+
+      player.clearQueue();
+      finishFetch({ ...flatTrack('b'), title: 'full b' });
+      await flush();
+
+      expect(resolve).toHaveBeenCalledTimes(1); // "c" was never fetched
+      expect(player.snapshot().upcoming).toEqual([]); // "b" did not come back
     });
 
     it('stops fetching once destroyed', async () => {

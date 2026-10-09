@@ -103,6 +103,15 @@ export class MusicService implements OnApplicationShutdown {
     );
   }
 
+  /** Empties the upcoming tracks and returns how many were removed. */
+  clear(member: GuildMember): number {
+    const player = this.controlledPlayer(member);
+    if (player.queueSize === 0) {
+      throw new MusicError('A fila já está vazia.');
+    }
+    return player.clearQueue();
+  }
+
   queue(guildId: string): QueueSnapshot {
     return this.players.get(guildId)?.snapshot() ?? EMPTY_QUEUE;
   }

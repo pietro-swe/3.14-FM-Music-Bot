@@ -169,6 +169,13 @@ export class GuildPlayer {
       : this.queue.removeAt(position);
   }
 
+  /** Empties the upcoming tracks; the current one keeps playing. Returns how many were removed. */
+  clearQueue(): number {
+    const removed = this.queue.size;
+    this.queue.clear();
+    return removed;
+  }
+
   snapshot(): QueueSnapshot {
     return {
       current: this.current,

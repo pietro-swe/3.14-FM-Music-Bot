@@ -10,9 +10,10 @@ Bot de música para Discord que toca vídeos do YouTube por link. Feito com Nest
 | `/pause` / `/resume` | Pausa e retoma a música atual |
 | `/skip` | Pula a música atual |
 | `/remove [posicao]` | Sem posição: remove a última música adicionada. Com posição: remove a música daquela posição |
+| `/clear` | Limpa a fila inteira (a música atual continua tocando) |
 | `/queue` | Mostra a música atual e a fila numerada |
 
-Os controles (`/pause`, `/resume`, `/skip` e `/remove`) só funcionam para quem está no mesmo canal de voz do bot. Com a fila vazia, o bot sai do canal após 5 minutos.
+Os controles (`/pause`, `/resume`, `/skip`, `/remove` e `/clear`) só funcionam para quem está no mesmo canal de voz do bot. Com a fila vazia, o bot sai do canal após 5 minutos.
 
 ## Configurando o bot no Discord
 

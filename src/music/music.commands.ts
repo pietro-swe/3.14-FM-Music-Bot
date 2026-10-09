@@ -118,6 +118,19 @@ export class MusicCommands {
   }
 
   @SlashCommand({
+    name: 'clear',
+    description: 'Limpa a fila (a música atual continua tocando)',
+    contexts: GUILD_ONLY,
+  })
+  async onClear(@Context() [interaction]: SlashCommandContext) {
+    if (!interaction.inCachedGuild()) return;
+    await this.run(interaction, () => {
+      const removed = this.music.clear(interaction.member);
+      return `🧹 Limpei a fila (${removed} música(s) removida(s)).`;
+    });
+  }
+
+  @SlashCommand({
     name: 'queue',
     description: 'Mostra a música atual e a fila',
     contexts: GUILD_ONLY,

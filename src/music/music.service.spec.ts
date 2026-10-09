@@ -42,6 +42,7 @@ function fakePlayer(channelId: string) {
     pause: vi.fn(() => true),
     resume: vi.fn(() => true),
     remove: vi.fn<(p?: number) => Track | undefined>(() => track('removed')),
+    clearQueue: vi.fn(() => 3),
     queueSize: 3,
     snapshot: vi.fn(() => ({ current: null, paused: false, upcoming: [] })),
     destroy: vi.fn(),
@@ -264,6 +265,25 @@ describe('MusicService', () => {
       expect(() => service.remove(member('voice-1'))).toThrow(
         /fila está vazia/,
       );
+    });
+
+    it('clear empties the queue and returns how many tracks left', async () => {
+      await play();
+      expect(service.clear(member('voice-1'))).toBe(3);
+      expect(player.clearQueue).toHaveBeenCalled();
+    });
+
+    it('clear fails when the queue is already empty', async () => {
+      await play();
+      player.queueSize = 0;
+      expect(() => service.clear(member('voice-1'))).toThrow(/já está vazia/);
+      expect(player.clearQueue).not.toHaveBeenCalled();
+    });
+
+    it('clear requires being in the bot channel', async () => {
+      await play();
+      expect(() => service.clear(member('voice-2'))).toThrow(/mesmo canal/);
+      expect(player.clearQueue).not.toHaveBeenCalled();
     });
   });
 
