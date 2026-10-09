@@ -118,6 +118,19 @@ export class MusicCommands {
   }
 
   @SlashCommand({
+    name: 'stop',
+    description: 'Para de tocar, limpa a fila e sai do canal de voz',
+    contexts: GUILD_ONLY,
+  })
+  async onStop(@Context() [interaction]: SlashCommandContext) {
+    if (!interaction.inCachedGuild()) return;
+    await this.run(interaction, () => {
+      this.music.stop(interaction.member);
+      return '⏹️ Parei a música e saí do canal de voz.';
+    });
+  }
+
+  @SlashCommand({
     name: 'clear',
     description: 'Limpa a fila (a música atual continua tocando)',
     contexts: GUILD_ONLY,

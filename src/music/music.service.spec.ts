@@ -267,6 +267,24 @@ describe('MusicService', () => {
       );
     });
 
+    it('stop destroys the player of the guild', async () => {
+      await play();
+      service.stop(member('voice-1'));
+      expect(player.destroy).toHaveBeenCalled();
+    });
+
+    it('stop requires being in the bot channel', async () => {
+      await play();
+      expect(() => service.stop(member('voice-2'))).toThrow(/mesmo canal/);
+      expect(player.destroy).not.toHaveBeenCalled();
+    });
+
+    it('stop fails when nothing is playing in the guild', () => {
+      expect(() => service.stop(member('voice-1'))).toThrow(
+        /Não estou tocando/,
+      );
+    });
+
     it('clear empties the queue and returns how many tracks left', async () => {
       await play();
       expect(service.clear(member('voice-1'))).toBe(3);

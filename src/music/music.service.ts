@@ -103,6 +103,11 @@ export class MusicService implements OnApplicationShutdown {
     );
   }
 
+  /** Stops playing, drops the queue and leaves the voice channel. */
+  stop(member: GuildMember): void {
+    this.controlledPlayer(member).destroy();
+  }
+
   /** Empties the upcoming tracks and returns how many were removed. */
   clear(member: GuildMember): number {
     const player = this.controlledPlayer(member);

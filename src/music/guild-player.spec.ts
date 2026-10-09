@@ -146,6 +146,18 @@ describe('GuildPlayer', () => {
     expect(audioPlayer.stop).not.toHaveBeenCalled();
   });
 
+  it('destroy stops playback, empties the queue and leaves the channel', () => {
+    player.play(track('a'), textChannel as unknown as GuildTextBasedChannel);
+    player.play(track('b'), textChannel as unknown as GuildTextBasedChannel);
+
+    player.destroy();
+
+    expect(audioPlayer.stop).toHaveBeenCalledWith(true);
+    expect(player.snapshot()).toMatchObject({ current: null, upcoming: [] });
+    expect(connection.destroy).toHaveBeenCalled();
+    expect(onDestroy).toHaveBeenCalledTimes(1);
+  });
+
   it('plays the next queued track when the current one ends', () => {
     player.play(track('a'), textChannel as unknown as GuildTextBasedChannel);
     player.play(track('b'), textChannel as unknown as GuildTextBasedChannel);
