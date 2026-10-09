@@ -11,10 +11,7 @@ describe('parseYoutubeUrl', () => {
     ['https://www.youtube.com/shorts/dQw4w9WgXcQ', 'dQw4w9WgXcQ'],
     ['  https://www.youtube.com/watch?v=dQw4w9WgXcQ  ', 'dQw4w9WgXcQ'],
     // A watch URL inside a playlist only plays the single video.
-    [
-      'https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123',
-      'dQw4w9WgXcQ',
-    ],
+    ['https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123', 'dQw4w9WgXcQ'],
   ])('accepts %s', (input, id) => {
     expect(parseYoutubeUrl(input)).toBe(
       `https://www.youtube.com/watch?v=${id}`,
