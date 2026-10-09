@@ -1,0 +1,46 @@
+import type { Track } from './track.js';
+
+/**
+ * Upcoming tracks of a guild. The track currently playing is not stored here.
+ * Positions are 1-based, matching what users see in `/queue`.
+ */
+export class GuildQueue {
+  private readonly tracks: Track[] = [];
+
+  get size(): number {
+    return this.tracks.length;
+  }
+
+  /** Adds a track to the end and returns its position. */
+  enqueue(track: Track): number {
+    this.tracks.push(track);
+    return this.tracks.length;
+  }
+
+  dequeue(): Track | undefined {
+    return this.tracks.shift();
+  }
+
+  removeLast(): Track | undefined {
+    return this.tracks.pop();
+  }
+
+  removeAt(position: number): Track | undefined {
+    if (
+      !Number.isInteger(position) ||
+      position < 1 ||
+      position > this.tracks.length
+    ) {
+      return undefined;
+    }
+    return this.tracks.splice(position - 1, 1)[0];
+  }
+
+  list(): readonly Track[] {
+    return [...this.tracks];
+  }
+
+  clear(): void {
+    this.tracks.length = 0;
+  }
+}
