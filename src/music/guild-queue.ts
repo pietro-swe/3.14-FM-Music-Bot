@@ -36,6 +36,26 @@ export class GuildQueue {
     return this.tracks.splice(position - 1, 1)[0];
   }
 
+  includes(track: Track): boolean {
+    return this.tracks.includes(track);
+  }
+
+  /** Swaps `track` (by identity) for `next`, keeping its position. */
+  replace(track: Track, next: Track): boolean {
+    const index = this.tracks.indexOf(track);
+    if (index === -1) return false;
+    this.tracks[index] = next;
+    return true;
+  }
+
+  /** Removes `track` (by identity). */
+  delete(track: Track): boolean {
+    const index = this.tracks.indexOf(track);
+    if (index === -1) return false;
+    this.tracks.splice(index, 1);
+    return true;
+  }
+
   list(): readonly Track[] {
     return [...this.tracks];
   }

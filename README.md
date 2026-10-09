@@ -6,7 +6,7 @@ Bot de música para Discord que toca vídeos do YouTube por link. Feito com Nest
 
 | Comando | O que faz |
 |---|---|
-| `/play url:<link>` | Toca o vídeo ou o adiciona ao fim da fila |
+| `/play url:<link>` | Toca o vídeo ou o adiciona ao fim da fila. Com link de playlist, enfileira até 30 músicas |
 | `/pause` / `/resume` | Pausa e retoma a música atual |
 | `/skip` | Pula a música atual |
 | `/remove [posicao]` | Sem posição: remove a última música adicionada. Com posição: remove a música daquela posição |

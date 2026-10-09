@@ -1,16 +1,21 @@
 const VIDEO_ID = /^[\w-]{11}$/;
-const WATCH_HOSTS = new Set([
+const PLAYLIST_ID = /^[\w-]+$/;
+const YOUTUBE_HOSTS = new Set([
   'youtube.com',
   'www.youtube.com',
   'm.youtube.com',
   'music.youtube.com',
 ]);
 
+export type YoutubeLink =
+  { kind: 'video'; url: string } | { kind: 'playlist'; url: string };
+
 /**
- * Validates a YouTube video URL and normalizes it to the canonical watch URL.
- * Returns null for anything that is not a single YouTube video.
+ * Validates a YouTube video or playlist URL and normalizes it to its canonical
+ * form. A video opened inside a playlist (`watch?v=...&list=...`) counts as
+ * just the video. Returns null for anything else.
  */
-export function parseYoutubeUrl(input: string): string | null {
+export function parseYoutubeUrl(input: string): YoutubeLink | null {
   let url: URL;
   try {
     url = new URL(input.trim());
@@ -21,10 +26,20 @@ export function parseYoutubeUrl(input: string): string | null {
     return null;
   }
 
+  if (YOUTUBE_HOSTS.has(url.hostname) && url.pathname === '/playlist') {
+    const list = url.searchParams.get('list');
+    return list && PLAYLIST_ID.test(list)
+      ? {
+          kind: 'playlist',
+          url: `https://www.youtube.com/playlist?list=${list}`,
+        }
+      : null;
+  }
+
   let id: string | null = null;
   if (url.hostname === 'youtu.be') {
     id = url.pathname.slice(1);
-  } else if (WATCH_HOSTS.has(url.hostname)) {
+  } else if (YOUTUBE_HOSTS.has(url.hostname)) {
     if (url.pathname === '/watch') {
       id = url.searchParams.get('v');
     } else if (url.pathname.startsWith('/shorts/')) {
@@ -33,6 +48,6 @@ export function parseYoutubeUrl(input: string): string | null {
   }
 
   return id && VIDEO_ID.test(id)
-    ? `https://www.youtube.com/watch?v=${id}`
+    ? { kind: 'video', url: `https://www.youtube.com/watch?v=${id}` }
     : null;
 }

@@ -86,4 +86,40 @@ describe('GuildQueue', () => {
     queue.clear();
     expect(queue.size).toBe(0);
   });
+
+  describe('by track identity', () => {
+    it('includes tells whether that exact track is queued', () => {
+      const a = track('a');
+      queue.enqueue(a);
+      expect(queue.includes(a)).toBe(true);
+      expect(queue.includes(track('a'))).toBe(false);
+    });
+
+    it('replace swaps the track in place', () => {
+      const b = track('b');
+      queue.enqueue(track('a'));
+      queue.enqueue(b);
+      queue.enqueue(track('c'));
+
+      expect(queue.replace(b, track('B'))).toBe(true);
+      expect(queue.list().map((t) => t.title)).toEqual(['a', 'B', 'c']);
+    });
+
+    it('replace returns false when the track is not queued', () => {
+      queue.enqueue(track('a'));
+      expect(queue.replace(track('x'), track('y'))).toBe(false);
+      expect(queue.list().map((t) => t.title)).toEqual(['a']);
+    });
+
+    it('delete removes that exact track', () => {
+      const b = track('b');
+      queue.enqueue(track('a'));
+      queue.enqueue(b);
+      queue.enqueue(track('c'));
+
+      expect(queue.delete(b)).toBe(true);
+      expect(queue.list().map((t) => t.title)).toEqual(['a', 'c']);
+      expect(queue.delete(b)).toBe(false);
+    });
+  });
 });

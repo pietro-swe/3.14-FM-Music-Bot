@@ -2,9 +2,9 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { StreamType } from '@discordjs/voice';
-import { MusicError } from './music.errors.js';
+import { MusicError, VideoUnavailableError } from './music.errors.js';
 import type { Track } from './track.js';
-import { YoutubeService } from './youtube.service.js';
+import { PLAYLIST_LIMIT, YoutubeService } from './youtube.service.js';
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 
@@ -106,6 +106,10 @@ describe('YoutubeService', () => {
 
       await expect(result).rejects.toThrow(MusicError);
       await expect(result).rejects.toThrow('This video is unavailable');
+      await expect(result).rejects.toBeInstanceOf(VideoUnavailableError);
+      await expect(result).rejects.toMatchObject({
+        reason: 'This video is unavailable',
+      });
     });
 
     it('rejects when yt-dlp cannot be started', async () => {
@@ -116,6 +120,91 @@ describe('YoutubeService', () => {
       proc.emit('error', new Error('spawn yt-dlp ENOENT'));
 
       await expect(result).rejects.toThrow('spawn yt-dlp ENOENT');
+      await expect(result).rejects.not.toBeInstanceOf(VideoUnavailableError);
+    });
+  });
+
+  describe('resolvePlaylist', () => {
+    const PLAYLIST_URL =
+      'https://www.youtube.com/playlist?list=UUuAXFkgsw1L7xaCfnd5JJOw';
+
+    const resolveWith = (code: number, stdout: string, stderr = '') => {
+      const proc = new FakeProcess();
+      spawnMock.mockReturnValue(proc as never);
+      const result = service.resolvePlaylist(PLAYLIST_URL, 'Alice');
+      proc.finish(code, stdout, stderr);
+      return result;
+    };
+
+    it('lists the first entries without fetching each video', async () => {
+      const playlist = await resolveWith(
+        0,
+        JSON.stringify({
+          title: 'Uploads from Rick Astley',
+          playlist_count: 438,
+          entries: [
+            { id: 'E_MGy41IYVw', title: 'First', duration: 33 },
+            { id: 'ihRdK3x3cUY', title: 'Second', duration: null },
+          ],
+        }),
+      );
+
+      expect(playlist).toEqual({
+        title: 'Uploads from Rick Astley',
+        totalCount: 438,
+        tracks: [
+          {
+            url: 'https://www.youtube.com/watch?v=E_MGy41IYVw',
+            title: 'First',
+            durationSec: 33,
+            requestedBy: 'Alice',
+            hasOpusAudio: false,
+          },
+          {
+            url: 'https://www.youtube.com/watch?v=ihRdK3x3cUY',
+            title: 'Second',
+            durationSec: 0,
+            requestedBy: 'Alice',
+            hasOpusAudio: false,
+          },
+        ],
+      });
+
+      const args = spawnMock.mock.calls[0][1];
+      expect(args).toEqual(
+        expect.arrayContaining([
+          '--flat-playlist',
+          '--dump-single-json',
+          '--playlist-end',
+          String(PLAYLIST_LIMIT),
+        ]),
+      );
+      expect(args).not.toContain('--no-playlist');
+      expect(args?.at(-1)).toBe(PLAYLIST_URL);
+    });
+
+    it('ignores entries without a video id', async () => {
+      const playlist = await resolveWith(
+        0,
+        JSON.stringify({
+          title: 'P',
+          entries: [{ title: 'broken' }, { id: 'E_MGy41IYVw', title: 'ok' }],
+        }),
+      );
+
+      expect(playlist.tracks.map((t) => t.title)).toEqual(['ok']);
+      expect(playlist.totalCount).toBe(1);
+    });
+
+    it('rejects with the yt-dlp reason when the playlist cannot be loaded', async () => {
+      const result = resolveWith(
+        1,
+        '',
+        'ERROR: [youtube:tab] PLx: The playlist does not exist.\n',
+      );
+
+      await expect(result).rejects.toThrow(MusicError);
+      await expect(result).rejects.toThrow('The playlist does not exist.');
     });
   });
 

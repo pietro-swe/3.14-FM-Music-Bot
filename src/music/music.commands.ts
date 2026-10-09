@@ -2,7 +2,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import {
   type ChatInputCommandInteraction,
   EmbedBuilder,
-  escapeMarkdown,
   InteractionContextType,
   MessageFlags,
 } from 'discord.js';
@@ -14,17 +13,13 @@ import {
 } from 'necord';
 import { PlayDto } from './dto/play.dto.js';
 import { RemoveDto } from './dto/remove.dto.js';
-import { formatDuration, truncate } from './format.js';
+import { trackLabel } from './format.js';
 import { MusicError } from './music.errors.js';
 import { MusicService } from './music.service.js';
-import type { Track } from './track.js';
+import { playReply } from './play-reply.js';
 
 const GUILD_ONLY = [InteractionContextType.Guild];
 const QUEUE_PAGE_SIZE = 20;
-const TITLE_MAX = 80;
-
-const label = (track: Track) =>
-  `**${escapeMarkdown(truncate(track.title, TITLE_MAX))}** \`${formatDuration(track.durationSec)}\``;
 
 @Injectable()
 export class MusicCommands {
@@ -34,7 +29,7 @@ export class MusicCommands {
 
   @SlashCommand({
     name: 'play',
-    description: 'Toca um vídeo do YouTube ou adiciona à fila',
+    description: 'Toca um vídeo ou playlist do YouTube, ou adiciona à fila',
     contexts: GUILD_ONLY,
   })
   async onPlay(
@@ -52,16 +47,12 @@ export class MusicCommands {
 
     await interaction.deferReply();
     try {
-      const { track, position } = await this.music.play(
+      const result = await this.music.play(
         request,
         interaction.member,
         interaction.channel,
       );
-      await interaction.editReply(
-        position === 0
-          ? `▶️ Tocando agora: ${label(track)}`
-          : `➕ ${label(track)} adicionada na posição **${position}** da fila.`,
-      );
+      await interaction.editReply(playReply(result));
     } catch (err) {
       await interaction.editReply(`❌ ${this.errorMessage(err)}`);
     }
@@ -102,7 +93,7 @@ export class MusicCommands {
     if (!interaction.inCachedGuild()) return;
     await this.run(interaction, () => {
       const skipped = this.music.skip(interaction.member);
-      return `⏭️ Pulei ${label(skipped)}.`;
+      return `⏭️ Pulei ${trackLabel(skipped)}.`;
     });
   }
 
@@ -122,7 +113,7 @@ export class MusicCommands {
         interaction.member,
         posicao ?? undefined,
       );
-      return `🗑️ Removi ${label(removed)} da fila.`;
+      return `🗑️ Removi ${trackLabel(removed)} da fila.`;
     });
   }
 
@@ -143,7 +134,7 @@ export class MusicCommands {
 
     const lines = upcoming
       .slice(0, QUEUE_PAGE_SIZE)
-      .map((track, i) => `**${i + 1}.** ${label(track)}`);
+      .map((track, i) => `**${i + 1}.** ${trackLabel(track)}`);
     if (upcoming.length > QUEUE_PAGE_SIZE) {
       lines.push(`…e mais ${upcoming.length - QUEUE_PAGE_SIZE} música(s).`);
     }
@@ -152,7 +143,7 @@ export class MusicCommands {
       .setTitle('Fila')
       .addFields({
         name: paused ? '⏸️ Pausada' : '▶️ Tocando agora',
-        value: current ? label(current) : '—',
+        value: current ? trackLabel(current) : '—',
       })
       .addFields({
         name: `Próximas (${upcoming.length})`,

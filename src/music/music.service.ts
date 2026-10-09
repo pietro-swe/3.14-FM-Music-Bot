@@ -9,12 +9,20 @@ import { GuildPlayerFactory } from './guild-player.factory.js';
 import { MusicError } from './music.errors.js';
 import type { Track } from './track.js';
 import { YoutubeService } from './youtube.service.js';
-import { parseYoutubeUrl } from './youtube-url.js';
+import { parseYoutubeUrl, type YoutubeLink } from './youtube-url.js';
 
-export interface PlayRequest {
-  url: string;
-  channel: VoiceBasedChannel;
-}
+export type PlayRequest = YoutubeLink & { channel: VoiceBasedChannel };
+
+/** `position` is where the (first) track landed in the queue; 0 = playing now. */
+export type PlayResult =
+  | { kind: 'video'; track: Track; position: number }
+  | {
+      kind: 'playlist';
+      title: string;
+      totalCount: number;
+      tracks: Track[];
+      position: number;
+    };
 
 const EMPTY_QUEUE: QueueSnapshot = {
   current: null,
@@ -34,28 +42,31 @@ export class MusicService implements OnApplicationShutdown {
 
   /** Fast, synchronous checks done before the slow part of `/play`. */
   preparePlay(member: GuildMember, rawUrl: string): PlayRequest {
-    const url = parseYoutubeUrl(rawUrl);
-    if (!url) {
-      throw new MusicError('Isso não parece um link de vídeo do YouTube.');
+    const link = parseYoutubeUrl(rawUrl);
+    if (!link) {
+      throw new MusicError(
+        'Isso não parece um link de vídeo ou playlist do YouTube.',
+      );
     }
     const channel = member.voice.channel;
     if (!channel) {
       throw new MusicError('Entre em um canal de voz para tocar música.');
     }
     this.assertSameChannel(this.players.get(member.guild.id), channel.id);
-    return { url, channel };
+    return { ...link, channel };
   }
 
-  /** Returns the track and its queue position (0 = playing now). */
   async play(
     request: PlayRequest,
     member: GuildMember,
     announceIn: GuildTextBasedChannel | null,
-  ): Promise<{ track: Track; position: number }> {
+  ): Promise<PlayResult> {
+    if (request.kind === 'playlist') {
+      return this.playPlaylist(request, member, announceIn);
+    }
     const track = await this.youtube.resolve(request.url, member.displayName);
-    const player = await this.getOrConnect(request.channel);
-    this.assertSameChannel(player, request.channel.id);
-    return { track, position: player.play(track, announceIn) };
+    const player = await this.connectedPlayer(request.channel);
+    return { kind: 'video', track, position: player.play(track, announceIn) };
   }
 
   skip(member: GuildMember): Track {
@@ -98,6 +109,34 @@ export class MusicService implements OnApplicationShutdown {
 
   onApplicationShutdown(): void {
     for (const player of this.players.values()) player.destroy();
+  }
+
+  private async playPlaylist(
+    request: PlayRequest,
+    member: GuildMember,
+    announceIn: GuildTextBasedChannel | null,
+  ): Promise<PlayResult> {
+    const playlist = await this.youtube.resolvePlaylist(
+      request.url,
+      member.displayName,
+    );
+    if (playlist.tracks.length === 0) {
+      throw new MusicError('Essa playlist está vazia ou é privada.');
+    }
+    const player = await this.connectedPlayer(request.channel);
+    return {
+      kind: 'playlist',
+      ...playlist,
+      position: player.playMany(playlist.tracks, announceIn),
+    };
+  }
+
+  private async connectedPlayer(
+    channel: VoiceBasedChannel,
+  ): Promise<GuildPlayer> {
+    const player = await this.getOrConnect(channel);
+    this.assertSameChannel(player, channel.id);
+    return player;
   }
 
   private controlledPlayer(member: GuildMember): GuildPlayer {

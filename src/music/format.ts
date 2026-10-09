@@ -1,3 +1,6 @@
+import { escapeMarkdown } from 'discord.js';
+import type { Track } from './track.js';
+
 /** `212` → `3:32`; `0` (no duration, e.g. live streams) → `ao vivo`. */
 export function formatDuration(totalSeconds: number): string {
   if (totalSeconds <= 0) return 'ao vivo';
@@ -13,4 +16,11 @@ export function formatDuration(totalSeconds: number): string {
 
 export function truncate(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+const TITLE_MAX = 80;
+
+/** `**Title** \`3:32\``, safe to embed in a Discord message. */
+export function trackLabel(track: Track): string {
+  return `**${escapeMarkdown(truncate(track.title, TITLE_MAX))}** \`${formatDuration(track.durationSec)}\``;
 }

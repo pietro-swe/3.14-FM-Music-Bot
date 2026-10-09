@@ -15,6 +15,7 @@ import {
   type VoiceBasedChannel,
 } from 'discord.js';
 import { GuildQueue } from './guild-queue.js';
+import { VideoUnavailableError } from './music.errors.js';
 import type { Track } from './track.js';
 import type { AudioStream, YoutubeService } from './youtube.service.js';
 
@@ -43,6 +44,8 @@ export class GuildPlayer {
   private announceIn: GuildTextBasedChannel | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
   private destroyed = false;
+  /** Background detail fetching; batches run one after another. */
+  private hydration: Promise<void> = Promise.resolve();
 
   private constructor(
     private readonly connection: VoiceConnection,
@@ -116,6 +119,25 @@ export class GuildPlayer {
     }
     this.start(track);
     return 0;
+  }
+
+  /**
+   * Queues several tracks (a playlist) and fetches their details in the
+   * background. Returns the position of the first one (0 = playing now).
+   */
+  playMany(
+    tracks: readonly Track[],
+    announceIn: GuildTextBasedChannel | null,
+  ): number {
+    const [first, ...rest] = tracks;
+    const position = this.play(first, announceIn);
+    for (const track of rest) this.queue.enqueue(track);
+    this.hydration = this.hydration
+      .then(() => this.hydrate(tracks))
+      .catch((err: Error) =>
+        this.logger.error(`Fetching track details failed: ${err.message}`),
+      );
+    return position;
   }
 
   skip(): Track | null {
@@ -200,6 +222,38 @@ export class GuildPlayer {
         () => this.leaveForInactivity(),
         this.options.idleTimeoutMs,
       );
+    }
+  }
+
+  /**
+   * Swaps each still-queued track for its full details, one at a time to keep
+   * the load low. Unavailable videos leave the queue with a notice; other
+   * failures keep the track, which still plays through the transcoding path.
+   */
+  private async hydrate(tracks: readonly Track[]): Promise<void> {
+    for (const track of tracks) {
+      if (this.destroyed) return;
+      // Already playing, played or removed by someone.
+      if (!this.queue.includes(track)) continue;
+      try {
+        const details = await this.options.youtube.resolve(
+          track.url,
+          track.requestedBy,
+        );
+        this.queue.replace(track, details);
+      } catch (err) {
+        if (err instanceof VideoUnavailableError) {
+          if (this.queue.delete(track)) {
+            this.announce(
+              `⏭️ Pulei **${escapeMarkdown(track.title)}**: ${err.reason}`,
+            );
+          }
+        } else {
+          this.logger.warn(
+            `Could not fetch details for ${track.url}: ${(err as Error).message}`,
+          );
+        }
+      }
     }
   }
 

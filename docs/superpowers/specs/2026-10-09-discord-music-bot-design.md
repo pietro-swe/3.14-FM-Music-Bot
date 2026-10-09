@@ -110,3 +110,11 @@ Env (`.env`, com `.env.example` versionado): `DISCORD_TOKEN`, `DISCORD_DEV_GUILD
 - Sem Opus: o pipeline original (yt-dlp → ffmpeg libopus → `StreamType.OggOpus`).
 - `docker-compose.yml`: `cpus: 1`, `mem_limit: 512m`.
 - Medido no container (música de 3:33): o CPU total por música caiu de ~6,3 s para ~4,5 s. O que resta é dominado pelo yt-dlp (~2,2 s só no `resolve`), concentrado no início de cada música.
+
+## Revisão: playlists
+
+- `parseYoutubeUrl` reconhece `youtube.com/playlist?list=...` (e `music.youtube.com`). `watch?v=...&list=...` continua sendo só o vídeo.
+- `/play` com playlist: `yt-dlp --flat-playlist --playlist-end 30` (~2 s) enfileira até 30 faixas de uma vez (`GuildPlayer.playMany`). A resposta avisa quando a playlist foi cortada.
+- Em segundo plano, uma faixa por vez, o `GuildPlayer` busca os detalhes completos (`resolve`) das faixas ainda na fila e as substitui por identidade (`GuildQueue.replace`), o que libera o caminho Opus sem recodificação.
+- `VideoUnavailableError` (vídeo privado, removido etc.): a faixa sai da fila com aviso "⏭️ Pulei ...". Outras falhas (timeout) mantêm a faixa, que toca pelo caminho com ffmpeg.
+- Medido no container: ~2,4 s por faixa, então os 29 detalhes de uma playlist cheia ficam prontos em ~70 s, bem antes de serem necessários.

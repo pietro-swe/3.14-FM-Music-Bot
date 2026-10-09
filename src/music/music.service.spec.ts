@@ -9,6 +9,10 @@ import type { YoutubeService } from './youtube.service.js';
 const GUILD = 'guild-1';
 const VALID_URL = 'https://youtu.be/jNQXAC9IVRw';
 const CANONICAL_URL = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
+const PLAYLIST_URL =
+  'https://youtube.com/playlist?list=UUuAXFkgsw1L7xaCfnd5JJOw&si=x';
+const CANONICAL_PLAYLIST_URL =
+  'https://www.youtube.com/playlist?list=UUuAXFkgsw1L7xaCfnd5JJOw';
 
 const member = (channelId: string | null, name = 'Alice') =>
   ({
@@ -33,6 +37,7 @@ function fakePlayer(channelId: string) {
     channelId,
     isPaused: false,
     play: vi.fn(() => 0),
+    playMany: vi.fn(() => 0),
     skip: vi.fn<() => Track | null>(() => track('current')),
     pause: vi.fn(() => true),
     resume: vi.fn(() => true),
@@ -46,7 +51,10 @@ type FakePlayer = ReturnType<typeof fakePlayer>;
 
 describe('MusicService', () => {
   let service: MusicService;
-  let youtube: { resolve: ReturnType<typeof vi.fn> };
+  let youtube: {
+    resolve: ReturnType<typeof vi.fn>;
+    resolvePlaylist: ReturnType<typeof vi.fn>;
+  };
   let factory: { connect: ReturnType<typeof vi.fn> };
   let player: FakePlayer;
   let onDestroy: () => void;
@@ -55,6 +63,11 @@ describe('MusicService', () => {
   beforeEach(() => {
     youtube = {
       resolve: vi.fn(async (url: string) => ({ ...track('song'), url })),
+      resolvePlaylist: vi.fn(async () => ({
+        title: 'Mix',
+        totalCount: 40,
+        tracks: [track('one'), track('two')],
+      })),
     };
     player = fakePlayer('voice-1');
     factory = {
@@ -73,6 +86,12 @@ describe('MusicService', () => {
     service.play(service.preparePlay(m, url), m, textChannel);
 
   describe('preparePlay', () => {
+    it('accepts playlist URLs', () => {
+      expect(
+        service.preparePlay(member('voice-1'), PLAYLIST_URL),
+      ).toMatchObject({ kind: 'playlist', url: CANONICAL_PLAYLIST_URL });
+    });
+
     it('rejects URLs that are not YouTube videos', () => {
       expect(() =>
         service.preparePlay(member('voice-1'), 'https://vimeo.com/1'),
@@ -96,7 +115,7 @@ describe('MusicService', () => {
         expect.objectContaining({ url: CANONICAL_URL }),
         textChannel,
       );
-      expect(result.position).toBe(0);
+      expect(result).toMatchObject({ kind: 'video', position: 0 });
     });
 
     it('reuses the existing player of the guild', async () => {
@@ -121,6 +140,46 @@ describe('MusicService', () => {
     it('does not connect when the video cannot be resolved', async () => {
       youtube.resolve.mockRejectedValue(new MusicError('unavailable'));
       await expect(play()).rejects.toThrow('unavailable');
+      expect(factory.connect).not.toHaveBeenCalled();
+    });
+
+    it('enqueues the playlist tracks', async () => {
+      const result = await play(member('voice-1'), PLAYLIST_URL);
+
+      expect(youtube.resolvePlaylist).toHaveBeenCalledWith(
+        CANONICAL_PLAYLIST_URL,
+        'Alice',
+      );
+      expect(youtube.resolve).not.toHaveBeenCalled();
+      expect(player.playMany).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({ title: 'one' }),
+          expect.objectContaining({ title: 'two' }),
+        ],
+        textChannel,
+      );
+      expect(result).toEqual({
+        kind: 'playlist',
+        title: 'Mix',
+        totalCount: 40,
+        tracks: [
+          expect.objectContaining({ title: 'one' }),
+          expect.objectContaining({ title: 'two' }),
+        ],
+        position: 0,
+      });
+    });
+
+    it('does not connect for an empty playlist', async () => {
+      youtube.resolvePlaylist.mockResolvedValue({
+        title: 'Empty',
+        totalCount: 0,
+        tracks: [],
+      });
+
+      await expect(play(member('voice-1'), PLAYLIST_URL)).rejects.toThrow(
+        /playlist.*vazia/i,
+      );
       expect(factory.connect).not.toHaveBeenCalled();
     });
 
