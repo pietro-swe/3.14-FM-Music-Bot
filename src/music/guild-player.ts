@@ -197,10 +197,18 @@ export class GuildPlayer {
       this.announce(`▶️ Tocando agora: **${escapeMarkdown(next.title)}**`);
     } else {
       this.idleTimer = setTimeout(
-        () => this.destroy(),
+        () => this.leaveForInactivity(),
         this.options.idleTimeoutMs,
       );
     }
+  }
+
+  private leaveForInactivity(): void {
+    const minutes = Math.round(this.options.idleTimeoutMs / 60_000);
+    this.announce(
+      `👋 Saí do canal de voz por inatividade (${minutes} min sem música).`,
+    );
+    this.destroy();
   }
 
   private killAudio(): void {
