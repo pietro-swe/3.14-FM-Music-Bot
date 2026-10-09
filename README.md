@@ -1,6 +1,6 @@
 # discord-music-bot
 
-Bot de música para Discord que toca vídeos do YouTube por link. Feito com NestJS (aplicação standalone, sem servidor HTTP) + [Necord](https://necord.org). O áudio vem do `yt-dlp`, passa pelo `ffmpeg` e é tocado pelo `@discordjs/voice`, com criptografia de voz DAVE.
+Bot de música para Discord que toca vídeos do YouTube por link. Feito com NestJS (aplicação standalone, sem servidor HTTP) + [Necord](https://necord.org). O áudio vem do `yt-dlp` e é tocado pelo `@discordjs/voice`, com criptografia de voz DAVE. Quando o YouTube já oferece o áudio em Opus (o caso comum), ele é repassado ao Discord sem recodificação; o `ffmpeg` só entra como fallback para vídeos sem Opus.
 
 ## Comandos
 

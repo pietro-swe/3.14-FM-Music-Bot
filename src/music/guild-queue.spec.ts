@@ -6,6 +6,7 @@ const track = (title: string): Track => ({
   title,
   durationSec: 60,
   requestedBy: 'user',
+  hasOpusAudio: true,
 });
 
 describe('GuildQueue', () => {

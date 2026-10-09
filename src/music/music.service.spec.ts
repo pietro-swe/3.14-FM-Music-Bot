@@ -25,6 +25,7 @@ const track = (title: string): Track => ({
   title,
   durationSec: 19,
   requestedBy: 'Alice',
+  hasOpusAudio: true,
 });
 
 function fakePlayer(channelId: string) {

@@ -102,3 +102,11 @@ Env (`.env`, com `.env.example` versionado): `DISCORD_TOKEN`, `DISCORD_DEV_GUILD
   5. `/pause`, depois `/resume` (o áudio para e volta), e `/skip` avança.
   6. URL inválida ou não-YouTube recebe erro ephemeral. Comando de controle vindo de fora do canal do bot é recusado.
   7. Deixar a fila acabar: o bot sai após 5 min. Um `/play` antes disso cancela o timer.
+
+## Revisão: áudio sem recodificação + limites do container
+
+- `resolve` marca `Track.hasOpusAudio` quando existe um formato só de áudio em Opus (`acodec=opus`, `vcodec=none`).
+- Com Opus: `yt-dlp -f bestaudio[acodec=opus] -o -` → `StreamType.WebmOpus`, sem ffmpeg.
+- Sem Opus: o pipeline original (yt-dlp → ffmpeg libopus → `StreamType.OggOpus`).
+- `docker-compose.yml`: `cpus: 1`, `mem_limit: 512m`.
+- Medido no container (música de 3:33): o CPU total por música caiu de ~6,3 s para ~4,5 s. O que resta é dominado pelo yt-dlp (~2,2 s só no `resolve`), concentrado no início de cada música.

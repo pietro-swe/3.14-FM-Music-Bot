@@ -5,3 +5,7 @@ services:
     restart: unless-stopped
     # Reaps the yt-dlp/ffmpeg child processes and forwards SIGTERM to Node.
     init: true
+    # Caps what the bot can take from the host. Each guild playing music adds a
+    # yt-dlp process (~60-80 MB); raise mem_limit if you use it in many servers.
+    cpus: 1
+    mem_limit: 512m

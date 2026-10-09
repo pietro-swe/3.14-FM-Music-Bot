@@ -1,5 +1,6 @@
-import { spawn } from 'node:child_process';
-import type { Readable } from 'node:stream';
+import { type ChildProcessByStdio, spawn } from 'node:child_process';
+import type { Readable, Writable } from 'node:stream';
+import { StreamType } from '@discordjs/voice';
 import { Injectable, Logger } from '@nestjs/common';
 import { MusicError } from './music.errors.js';
 import type { Track } from './track.js';
@@ -13,9 +14,11 @@ const YTDLP_COMMON_ARGS = [
 ];
 const RESOLVE_TIMEOUT_MS = 30_000;
 
+type PipedProcess = ChildProcessByStdio<Writable | null, Readable, Readable>;
+
 export interface AudioStream {
-  /** Ogg/Opus audio, ready for `StreamType.OggOpus`. */
   stream: Readable;
+  type: StreamType.WebmOpus | StreamType.OggOpus;
   kill(): void;
 }
 
@@ -23,6 +26,7 @@ interface YtDlpMetadata {
   title?: string;
   duration?: number | null;
   webpage_url?: string;
+  formats?: { acodec?: string; vcodec?: string }[];
 }
 
 @Injectable()
@@ -67,6 +71,9 @@ export class YoutubeService {
             title: meta.title ?? url,
             durationSec: meta.duration ?? 0,
             requestedBy,
+            hasOpusAudio: (meta.formats ?? []).some(
+              (f) => f.acodec === 'opus' && f.vcodec === 'none',
+            ),
           });
         } catch (err) {
           reject(err as Error);
@@ -75,13 +82,26 @@ export class YoutubeService {
     });
   }
 
-  /** Streams the audio as Ogg/Opus: yt-dlp downloads, ffmpeg transcodes. */
-  createStream(url: string): AudioStream {
-    const ytdlp = spawn(
-      'yt-dlp',
-      ['-f', 'bestaudio/best', ...YTDLP_COMMON_ARGS, '-o', '-', url],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
-    );
+  /**
+   * Streams the audio as Opus packets for Discord. When YouTube already has an
+   * Opus audio format, yt-dlp's WebM output is played as is; otherwise ffmpeg
+   * transcodes it to Ogg/Opus.
+   */
+  createStream(track: Track): AudioStream {
+    return track.hasOpusAudio
+      ? this.passthroughStream(track.url)
+      : this.transcodedStream(track.url);
+  }
+
+  private passthroughStream(url: string): AudioStream {
+    const ytdlp = this.spawnYtDlp('bestaudio[acodec=opus]', url);
+    return this.supervise(url, ytdlp.stdout, StreamType.WebmOpus, [
+      ['yt-dlp', ytdlp, ytDlpReason],
+    ]);
+  }
+
+  private transcodedStream(url: string): AudioStream {
+    const ytdlp = this.spawnYtDlp('bestaudio/best', url);
     const ffmpeg = spawn(
       'ffmpeg',
       [
@@ -104,36 +124,55 @@ export class YoutubeService {
       ],
       { stdio: ['pipe', 'pipe', 'pipe'] },
     );
-
-    let killed = false;
-    const fail = (source: string, reason: string) => {
-      if (killed) return;
-      this.logger.warn(`${source} failed for ${url}: ${reason}`);
-      ffmpeg.stdout.destroy(new Error(`${source}: ${reason}`));
-      kill();
-    };
-    const kill = () => {
-      killed = true;
-      ytdlp.kill('SIGKILL');
-      ffmpeg.kill('SIGKILL');
-    };
-
-    const ytdlpErr = collect(ytdlp.stderr);
-    const ffmpegErr = collect(ffmpeg.stderr);
     ytdlp.stdout.pipe(ffmpeg.stdin);
     // EPIPE when ffmpeg exits first; the close handlers report the real cause.
     ffmpeg.stdin.on('error', () => undefined);
 
-    ytdlp.on('error', (err) => fail('yt-dlp', err.message));
-    ffmpeg.on('error', (err) => fail('ffmpeg', err.message));
-    ytdlp.on('close', (code) => {
-      if (code !== 0) fail('yt-dlp', ytDlpReason(ytdlpErr()));
-    });
-    ffmpeg.on('close', (code) => {
-      if (code !== 0) fail('ffmpeg', ffmpegErr().trim() || `exit ${code}`);
-    });
+    return this.supervise(url, ffmpeg.stdout, StreamType.OggOpus, [
+      ['yt-dlp', ytdlp, ytDlpReason],
+      ['ffmpeg', ffmpeg, (stderr) => stderr.trim()],
+    ]);
+  }
 
-    return { stream: ffmpeg.stdout, kill };
+  private spawnYtDlp(format: string, url: string) {
+    const args = ['-f', format, ...YTDLP_COMMON_ARGS, '-o', '-', url];
+    return spawn('yt-dlp', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+
+  /**
+   * Fails `output` when any process dies with an error, so the audio player
+   * reports it and moves on. A deliberate `kill()` stays silent.
+   */
+  private supervise(
+    url: string,
+    output: Readable,
+    type: AudioStream['type'],
+    processes: [
+      name: string,
+      proc: PipedProcess,
+      reason: (stderr: string) => string,
+    ][],
+  ): AudioStream {
+    let killed = false;
+    const kill = () => {
+      killed = true;
+      for (const [, proc] of processes) proc.kill('SIGKILL');
+    };
+    const fail = (name: string, reason: string) => {
+      if (killed) return;
+      this.logger.warn(`${name} failed for ${url}: ${reason}`);
+      output.destroy(new Error(`${name}: ${reason}`));
+      kill();
+    };
+
+    for (const [name, proc, reason] of processes) {
+      const stderr = collect(proc.stderr);
+      proc.on('error', (err) => fail(name, err.message));
+      proc.on('close', (code) => {
+        if (code !== 0) fail(name, reason(stderr()) || `exit ${code}`);
+      });
+    }
+    return { stream: output, type, kill };
   }
 }
 

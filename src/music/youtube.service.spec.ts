@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawn } from 'node:child_process';
+import { StreamType } from '@discordjs/voice';
 import { MusicError } from './music.errors.js';
+import type { Track } from './track.js';
 import { YoutubeService } from './youtube.service.js';
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
@@ -22,6 +24,18 @@ class FakeProcess extends EventEmitter {
 const URL = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
 const spawnMock = vi.mocked(spawn);
 
+const track = (hasOpusAudio: boolean): Track => ({
+  url: URL,
+  title: 'Me at the zoo',
+  durationSec: 19,
+  requestedBy: 'Alice',
+  hasOpusAudio,
+});
+
+const OPUS_FORMAT = { format_id: '251', acodec: 'opus', vcodec: 'none' };
+const AAC_FORMAT = { format_id: '140', acodec: 'mp4a.40.2', vcodec: 'none' };
+const VIDEO_OPUS_FORMAT = { format_id: '1', acodec: 'opus', vcodec: 'vp9' };
+
 describe('YoutubeService', () => {
   let service: YoutubeService;
 
@@ -31,26 +45,24 @@ describe('YoutubeService', () => {
   });
 
   describe('resolve', () => {
-    it('builds a track from the yt-dlp metadata', async () => {
+    const resolveWith = (metadata: object) => {
       const proc = new FakeProcess();
       spawnMock.mockReturnValue(proc as never);
-
       const result = service.resolve(URL, 'Alice');
-      proc.finish(
-        0,
-        JSON.stringify({
+      proc.finish(0, JSON.stringify(metadata));
+      return result;
+    };
+
+    it('builds a track from the yt-dlp metadata', async () => {
+      await expect(
+        resolveWith({
           title: 'Me at the zoo',
           duration: 19,
           webpage_url: URL,
+          formats: [AAC_FORMAT, OPUS_FORMAT],
         }),
-      );
+      ).resolves.toEqual(track(true));
 
-      await expect(result).resolves.toEqual({
-        url: URL,
-        title: 'Me at the zoo',
-        durationSec: 19,
-        requestedBy: 'Alice',
-      });
       const [bin, args, options] = spawnMock.mock.calls[0];
       expect(bin).toBe('yt-dlp');
       expect(args).toEqual(
@@ -65,14 +77,20 @@ describe('YoutubeService', () => {
       expect((options as { shell?: unknown } | undefined)?.shell).toBeFalsy();
     });
 
+    it.each([
+      ['only non-Opus audio', [AAC_FORMAT]],
+      ['Opus only muxed with video', [VIDEO_OPUS_FORMAT]],
+      ['no formats', undefined],
+    ])('marks the track as not Opus when there is %s', async (_, formats) => {
+      await expect(
+        resolveWith({ title: 'x', duration: 1, formats }),
+      ).resolves.toMatchObject({ hasOpusAudio: false });
+    });
+
     it('uses 0 as duration when yt-dlp reports none (live streams)', async () => {
-      const proc = new FakeProcess();
-      spawnMock.mockReturnValue(proc as never);
-
-      const result = service.resolve(URL, 'Alice');
-      proc.finish(0, JSON.stringify({ title: 'Live', duration: null }));
-
-      await expect(result).resolves.toMatchObject({ durationSec: 0, url: URL });
+      await expect(
+        resolveWith({ title: 'Live', duration: null }),
+      ).resolves.toMatchObject({ durationSec: 0, url: URL });
     });
 
     it('rejects with the yt-dlp reason when the video is unavailable', async () => {
@@ -101,15 +119,60 @@ describe('YoutubeService', () => {
     });
   });
 
-  describe('createStream', () => {
-    it('pipes yt-dlp into ffmpeg and exposes the ffmpeg output', async () => {
+  describe('createStream with Opus audio (passthrough)', () => {
+    it('streams the WebM/Opus straight from yt-dlp, without ffmpeg', () => {
+      const ytdlp = new FakeProcess();
+      spawnMock.mockReturnValueOnce(ytdlp as never);
+
+      const audio = service.createStream(track(true));
+
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+      expect(spawnMock.mock.calls[0][0]).toBe('yt-dlp');
+      expect(spawnMock.mock.calls[0][1]).toEqual(
+        expect.arrayContaining(['-f', 'bestaudio[acodec=opus]', '-o', '-']),
+      );
+      expect(audio.stream).toBe(ytdlp.stdout);
+      expect(audio.type).toBe(StreamType.WebmOpus);
+    });
+
+    it('fails the output stream when yt-dlp exits with an error', async () => {
+      const ytdlp = new FakeProcess();
+      spawnMock.mockReturnValueOnce(ytdlp as never);
+
+      const audio = service.createStream(track(true));
+      const failed = new Promise<Error>((resolve) =>
+        audio.stream.once('error', resolve),
+      );
+      ytdlp.finish(1, '', 'ERROR: [youtube] x: Sign in to confirm your age\n');
+
+      expect((await failed).message).toContain('Sign in to confirm your age');
+    });
+
+    it('kill terminates yt-dlp without failing the stream', async () => {
+      const ytdlp = new FakeProcess();
+      spawnMock.mockReturnValueOnce(ytdlp as never);
+
+      const audio = service.createStream(track(true));
+      const onError = vi.fn();
+      audio.stream.on('error', onError);
+      audio.kill();
+      ytdlp.finish(null as never);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(ytdlp.kill).toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createStream without Opus audio (transcode)', () => {
+    it('pipes yt-dlp into ffmpeg and exposes the Ogg/Opus output', async () => {
       const ytdlp = new FakeProcess();
       const ffmpeg = new FakeProcess();
       spawnMock
         .mockReturnValueOnce(ytdlp as never)
         .mockReturnValueOnce(ffmpeg as never);
 
-      const audio = service.createStream(URL);
+      const audio = service.createStream(track(false));
       ytdlp.stdout.write('raw');
       const piped = await new Promise((resolve) =>
         ffmpeg.stdin.once('data', resolve),
@@ -117,7 +180,11 @@ describe('YoutubeService', () => {
 
       expect(String(piped)).toBe('raw');
       expect(audio.stream).toBe(ffmpeg.stdout);
+      expect(audio.type).toBe(StreamType.OggOpus);
       expect(spawnMock.mock.calls[0][0]).toBe('yt-dlp');
+      expect(spawnMock.mock.calls[0][1]).toEqual(
+        expect.arrayContaining(['-f', 'bestaudio/best']),
+      );
       expect(spawnMock.mock.calls[1][0]).toBe('ffmpeg');
       expect(spawnMock.mock.calls[1][1]).toEqual(
         expect.arrayContaining(['-c:a', 'libopus', '-f', 'ogg']),
@@ -131,13 +198,32 @@ describe('YoutubeService', () => {
         .mockReturnValueOnce(ytdlp as never)
         .mockReturnValueOnce(ffmpeg as never);
 
-      const audio = service.createStream(URL);
+      const audio = service.createStream(track(false));
       const failed = new Promise<Error>((resolve) =>
         audio.stream.once('error', resolve),
       );
       ytdlp.finish(1, '', 'ERROR: [youtube] x: Sign in to confirm your age\n');
 
       expect((await failed).message).toContain('Sign in to confirm your age');
+      expect(ffmpeg.kill).toHaveBeenCalled();
+    });
+
+    it('fails the output stream when ffmpeg exits with an error', async () => {
+      const ytdlp = new FakeProcess();
+      const ffmpeg = new FakeProcess();
+      spawnMock
+        .mockReturnValueOnce(ytdlp as never)
+        .mockReturnValueOnce(ffmpeg as never);
+
+      const audio = service.createStream(track(false));
+      const failed = new Promise<Error>((resolve) =>
+        audio.stream.once('error', resolve),
+      );
+      ffmpeg.stderr.end('Invalid data found when processing input\n');
+      setImmediate(() => ffmpeg.emit('close', 1));
+
+      expect((await failed).message).toContain('Invalid data found');
+      expect(ytdlp.kill).toHaveBeenCalled();
     });
 
     it('kill terminates both processes without failing the stream', async () => {
@@ -147,7 +233,7 @@ describe('YoutubeService', () => {
         .mockReturnValueOnce(ytdlp as never)
         .mockReturnValueOnce(ffmpeg as never);
 
-      const audio = service.createStream(URL);
+      const audio = service.createStream(track(false));
       const onError = vi.fn();
       audio.stream.on('error', onError);
       audio.kill();

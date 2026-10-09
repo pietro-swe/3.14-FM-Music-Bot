@@ -4,7 +4,6 @@ import {
   createAudioResource,
   entersState,
   joinVoiceChannel,
-  StreamType,
   VoiceConnectionStatus,
   type AudioPlayer,
   type VoiceConnection,
@@ -178,10 +177,10 @@ export class GuildPlayer {
     this.clearIdleTimer();
     this.killAudio();
     this.current = track;
-    this.audio = this.options.youtube.createStream(track.url);
+    this.audio = this.options.youtube.createStream(track);
     this.player.play(
       createAudioResource(this.audio.stream, {
-        inputType: StreamType.OggOpus,
+        inputType: this.audio.type,
         metadata: track,
       }),
     );
