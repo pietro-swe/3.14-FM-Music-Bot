@@ -1,0 +1,7 @@
+services:
+  bot:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    # Reaps the yt-dlp/ffmpeg child processes and forwards SIGTERM to Node.
+    init: true
