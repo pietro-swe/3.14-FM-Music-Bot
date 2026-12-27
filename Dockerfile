@@ -11,8 +11,8 @@ RUN pnpm build && pnpm prune --prod
 
 FROM node:24-slim AS runtime
 # yt-dlp zipapp (runs on any CPU arch via python3); bump both values together.
-ARG YTDLP_VERSION=2026.08.19
-ARG YTDLP_SHA256=1fa6733c37ea6fb51c99ad8fe785e7b7e5f3246c9b980230329d4fb72ed8d4d6
+ARG YTDLP_VERSION=2026.12.12
+ARG YTDLP_SHA256=64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ffmpeg python3 ca-certificates curl \
   && curl -fsSL -o /usr/local/bin/yt-dlp \
