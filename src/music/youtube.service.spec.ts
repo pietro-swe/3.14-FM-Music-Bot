@@ -1,10 +1,16 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { text } from 'node:stream/consumers';
 import { spawn } from 'node:child_process';
 import { StreamType } from '@discordjs/voice';
 import { MusicError, VideoUnavailableError } from './music.errors.js';
 import type { Track } from './track.js';
-import { PLAYLIST_LIMIT, YoutubeService } from './youtube.service.js';
+import {
+  PLAYLIST_LIMIT,
+  STREAM_ATTEMPTS,
+  STREAM_RETRY_DELAY_MS,
+  YoutubeService,
+} from './youtube.service.js';
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 
@@ -209,7 +215,7 @@ describe('YoutubeService', () => {
   });
 
   describe('createStream with Opus audio (passthrough)', () => {
-    it('streams the WebM/Opus straight from yt-dlp, without ffmpeg', () => {
+    it('streams the WebM/Opus straight from yt-dlp, without ffmpeg', async () => {
       const ytdlp = new FakeProcess();
       spawnMock.mockReturnValueOnce(ytdlp as never);
 
@@ -220,7 +226,8 @@ describe('YoutubeService', () => {
       expect(spawnMock.mock.calls[0][1]).toEqual(
         expect.arrayContaining(['-f', 'bestaudio[acodec=opus]', '-o', '-']),
       );
-      expect(audio.stream).toBe(ytdlp.stdout);
+      ytdlp.finish(0, 'webm');
+      expect(await text(audio.stream)).toBe('webm');
       expect(audio.type).toBe(StreamType.WebmOpus);
     });
 
@@ -268,7 +275,10 @@ describe('YoutubeService', () => {
       );
 
       expect(String(piped)).toBe('raw');
-      expect(audio.stream).toBe(ffmpeg.stdout);
+      ytdlp.finish(0);
+      await once(ffmpeg.stdin, 'end');
+      ffmpeg.finish(0, 'ogg');
+      expect(await text(audio.stream)).toBe('ogg');
       expect(audio.type).toBe(StreamType.OggOpus);
       expect(spawnMock.mock.calls[0][0]).toBe('yt-dlp');
       expect(spawnMock.mock.calls[0][1]).toEqual(
@@ -332,6 +342,127 @@ describe('YoutubeService', () => {
       expect(ytdlp.kill).toHaveBeenCalled();
       expect(ffmpeg.kill).toHaveBeenCalled();
       expect(onError).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createStream when YouTube answers 403', () => {
+    const FORBIDDEN =
+      'ERROR: unable to download video data: HTTP Error 403: Forbidden\n';
+
+    const spawnsInOrder = (count: number) => {
+      const procs = Array.from({ length: count }, () => new FakeProcess());
+      for (const proc of procs) spawnMock.mockReturnValueOnce(proc as never);
+      return procs;
+    };
+    const refuse = async (proc: FakeProcess) => {
+      proc.finish(1, '', FORBIDDEN);
+      await once(proc, 'close');
+    };
+    const waitRetryDelay = () => vi.advanceTimersByTime(STREAM_RETRY_DELAY_MS);
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('retries and plays the next attempt on the same stream', async () => {
+      const [first, second] = spawnsInOrder(2);
+
+      const audio = service.createStream(track(true));
+      await refuse(first);
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+      waitRetryDelay();
+      expect(spawnMock).toHaveBeenCalledTimes(2);
+      second.finish(0, 'webm');
+
+      expect(await text(audio.stream)).toBe('webm');
+    });
+
+    it('restarts both yt-dlp and ffmpeg when transcoding', async () => {
+      const [ytdlp1, ffmpeg1, ytdlp2, ffmpeg2] = spawnsInOrder(4);
+
+      const audio = service.createStream(track(false));
+      await refuse(ytdlp1);
+      expect(ffmpeg1.kill).toHaveBeenCalled();
+      ffmpeg1.finish(null as never);
+      waitRetryDelay();
+      ytdlp2.finish(0, 'raw');
+      expect(await text(ffmpeg2.stdin)).toBe('raw');
+      ffmpeg2.finish(0, 'ogg');
+
+      expect(await text(audio.stream)).toBe('ogg');
+    });
+
+    it('gives up after the last attempt', async () => {
+      const procs = spawnsInOrder(STREAM_ATTEMPTS);
+
+      const audio = service.createStream(track(true));
+      const onError = vi.fn();
+      audio.stream.on('error', onError);
+      for (const proc of procs) {
+        expect(onError).not.toHaveBeenCalled();
+        await refuse(proc);
+        waitRetryDelay();
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(spawnMock).toHaveBeenCalledTimes(STREAM_ATTEMPTS);
+      expect(onError).toHaveBeenCalledOnce();
+      expect(onError.mock.calls[0][0].message).toContain('HTTP Error 403');
+    });
+
+    it('does not retry once audio came out', async () => {
+      const [ytdlp] = spawnsInOrder(1);
+
+      const audio = service.createStream(track(true));
+      const failed = new Promise<Error>((resolve) =>
+        audio.stream.once('error', resolve),
+      );
+      ytdlp.stdout.write('webm');
+      await once(audio.stream, 'readable');
+      await refuse(ytdlp);
+
+      expect((await failed).message).toContain('HTTP Error 403');
+      waitRetryDelay();
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retry other errors', async () => {
+      const [ytdlp] = spawnsInOrder(1);
+
+      const audio = service.createStream(track(true));
+      const failed = new Promise((resolve) =>
+        audio.stream.once('error', resolve),
+      );
+      ytdlp.finish(1, '', 'ERROR: [youtube] x: Private video\n');
+      await failed;
+
+      waitRetryDelay();
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('kill cancels a pending retry', async () => {
+      const [ytdlp] = spawnsInOrder(1);
+
+      const audio = service.createStream(track(true));
+      await refuse(ytdlp);
+      audio.kill();
+      waitRetryDelay();
+
+      expect(spawnMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('kill terminates the process of a later attempt', async () => {
+      const [first, second] = spawnsInOrder(2);
+
+      const audio = service.createStream(track(true));
+      await refuse(first);
+      waitRetryDelay();
+      audio.kill();
+
+      expect(second.kill).toHaveBeenCalled();
     });
   });
 });
