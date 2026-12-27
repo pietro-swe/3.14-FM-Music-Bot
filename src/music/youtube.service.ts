@@ -1,5 +1,5 @@
 import { type ChildProcessByStdio, spawn } from 'node:child_process';
-import type { Readable, Writable } from 'node:stream';
+import { PassThrough, type Readable, type Writable } from 'node:stream';
 import { StreamType } from '@discordjs/voice';
 import { Injectable, Logger } from '@nestjs/common';
 import { MusicError, VideoUnavailableError } from './music.errors.js';
@@ -7,10 +7,23 @@ import type { Track } from './track.js';
 
 const YTDLP_COMMON_ARGS = ['--no-warnings', '--quiet', '--js-runtimes', 'node'];
 const RESOLVE_TIMEOUT_MS = 30_000;
+/** Total tries for a download that YouTube refuses with a 403. */
+export const STREAM_ATTEMPTS = 3;
+export const STREAM_RETRY_DELAY_MS = 500;
 /** Only the first tracks of a playlist are queued. */
 export const PLAYLIST_LIMIT = 30;
 
 type PipedProcess = ChildProcessByStdio<Writable | null, Readable, Readable>;
+
+/** The processes behind one try at streaming a track. */
+interface Pipeline {
+  output: Readable;
+  processes: {
+    name: string;
+    proc: PipedProcess;
+    reason: (stderr: string) => string;
+  }[];
+}
 
 export interface AudioStream {
   stream: Readable;
@@ -137,18 +150,23 @@ export class YoutubeService {
    */
   createStream(track: Track): AudioStream {
     return track.hasOpusAudio
-      ? this.passthroughStream(track.url)
-      : this.transcodedStream(track.url);
+      ? this.supervise(track.url, StreamType.WebmOpus, () =>
+          this.passthroughPipeline(track.url),
+        )
+      : this.supervise(track.url, StreamType.OggOpus, () =>
+          this.transcodedPipeline(track.url),
+        );
   }
 
-  private passthroughStream(url: string): AudioStream {
+  private passthroughPipeline(url: string): Pipeline {
     const ytdlp = this.spawnYtDlp('bestaudio[acodec=opus]', url);
-    return this.supervise(url, ytdlp.stdout, StreamType.WebmOpus, [
-      ['yt-dlp', ytdlp, ytDlpReason],
-    ]);
+    return {
+      output: ytdlp.stdout,
+      processes: [{ name: 'yt-dlp', proc: ytdlp, reason: ytDlpReason }],
+    };
   }
 
-  private transcodedStream(url: string): AudioStream {
+  private transcodedPipeline(url: string): Pipeline {
     const ytdlp = this.spawnYtDlp('bestaudio/best', url);
     const ffmpeg = spawn(
       'ffmpeg',
@@ -172,14 +190,22 @@ export class YoutubeService {
       ],
       { stdio: ['pipe', 'pipe', 'pipe'] },
     );
-    ytdlp.stdout.pipe(ffmpeg.stdin);
+    // ffmpeg only sees the end of a successful download. Otherwise it could fail
+    // on the truncated input first and hide yt-dlp's error.
+    ytdlp.stdout.pipe(ffmpeg.stdin, { end: false });
+    ytdlp.on('close', (code) => {
+      if (code === 0) ffmpeg.stdin.end();
+    });
     // EPIPE when ffmpeg exits first; the close handlers report the real cause.
     ffmpeg.stdin.on('error', () => undefined);
 
-    return this.supervise(url, ffmpeg.stdout, StreamType.OggOpus, [
-      ['yt-dlp', ytdlp, ytDlpReason],
-      ['ffmpeg', ffmpeg, (stderr) => stderr.trim()],
-    ]);
+    return {
+      output: ffmpeg.stdout,
+      processes: [
+        { name: 'yt-dlp', proc: ytdlp, reason: ytDlpReason },
+        { name: 'ffmpeg', proc: ffmpeg, reason: (stderr) => stderr.trim() },
+      ],
+    };
   }
 
   private spawnYtDlp(format: string, url: string) {
@@ -196,40 +222,75 @@ export class YoutubeService {
   }
 
   /**
-   * Fails `output` when any process dies with an error, so the audio player
-   * reports it and moves on. A deliberate `kill()` stays silent.
+   * Runs a pipeline into a stable stream. YouTube refuses some downloads with
+   * an intermittent 403, so those are retried from scratch (yt-dlp then gets a
+   * new media URL) unless audio already came out. Any other failure destroys
+   * the stream, so the audio player reports it and moves on. A deliberate
+   * `kill()` stays silent.
    */
   private supervise(
     url: string,
-    output: Readable,
     type: AudioStream['type'],
-    processes: [
-      name: string,
-      proc: PipedProcess,
-      reason: (stderr: string) => string,
-    ][],
+    startPipeline: () => Pipeline,
   ): AudioStream {
-    let killed = false;
-    const kill = () => {
-      killed = true;
-      for (const [, proc] of processes) proc.kill('SIGKILL');
-    };
-    const fail = (name: string, reason: string) => {
-      if (killed) return;
-      this.logger.warn(`${name} failed for ${url}: ${reason}`);
-      output.destroy(new Error(`${name}: ${reason}`));
-      kill();
+    const stream = new PassThrough();
+    let stop: () => void;
+
+    const run = (attempt: number) => {
+      const { output, processes } = startPipeline();
+      let stopped = false;
+      let hasAudio = false;
+      let running = processes.length;
+
+      stop = () => {
+        stopped = true;
+        output.unpipe(stream);
+        for (const { proc } of processes) proc.kill('SIGKILL');
+      };
+      const fail = (name: string, reason: string) => {
+        if (stopped) return;
+        stop();
+        if (!hasAudio && attempt < STREAM_ATTEMPTS && isForbidden(reason)) {
+          this.logger.warn(
+            `${name} got a 403 for ${url}, retrying (attempt ${attempt} of ${STREAM_ATTEMPTS})`,
+          );
+          const retry = setTimeout(
+            () => run(attempt + 1),
+            STREAM_RETRY_DELAY_MS,
+          );
+          stop = () => clearTimeout(retry);
+          return;
+        }
+        this.logger.warn(`${name} failed for ${url}: ${reason}`);
+        stream.destroy(new Error(`${name}: ${reason}`));
+      };
+
+      output.once('data', () => {
+        hasAudio = true;
+      });
+      // Ended below instead, once every process is known to have succeeded.
+      output.pipe(stream, { end: false });
+
+      for (const { name, proc, reason } of processes) {
+        const stderr = collect(proc.stderr);
+        proc.on('error', (err) => fail(name, err.message));
+        proc.on('close', (code) => {
+          if (code !== 0) {
+            fail(name, reason(stderr()) || `exit ${code}`);
+          } else if (--running === 0 && !stopped) {
+            stream.end();
+          }
+        });
+      }
     };
 
-    for (const [name, proc, reason] of processes) {
-      const stderr = collect(proc.stderr);
-      proc.on('error', (err) => fail(name, err.message));
-      proc.on('close', (code) => {
-        if (code !== 0) fail(name, reason(stderr()) || `exit ${code}`);
-      });
-    }
-    return { stream: output, type, kill };
+    run(1);
+    return { stream, type, kill: () => stop() };
   }
+}
+
+function isForbidden(reason: string): boolean {
+  return reason.includes('HTTP Error 403');
 }
 
 function collect(stream: Readable): () => string {
